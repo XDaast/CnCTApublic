@@ -1,9 +1,10 @@
 // ==UserScript==
-// @name           Tiberium Alliances Chat & Message Translator
+// @name           CD Tiberium Alliances Chat & Message Translator
 // @version        1.9.9
 // @namespace      https://alliances.commandandconquer.com/
 // @description    Faction-themed (GDI/Nod) movable custom chat overlay with Paste Coords bridge, All/Whisper/Alliances/Global tabs, inline Auto-TR toggle in header, clickable player names & coordinates, mail box Tr, highlight-to-translate & outbound !tr
 // @match          https://*.alliances.commandandconquer.com/*/index.aspx*
+// @author         XDaast/Daasty
 // @grant          none
 // ==/UserScript==
 
