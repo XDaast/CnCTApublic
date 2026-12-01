@@ -822,7 +822,7 @@
                 <div id="cd-cchat-tabs">
                     <button type="button" data-ch="all" class="is-active">All</button>
                     <button type="button" data-ch="whisper">Whisper</button>
-                    <button type="button" data-ch="alliances">Alliances</button>
+                    <button type="button" data-ch="alliances">Alliance</button>
                     <button type="button" data-ch="global">Global</button>
                 </div>
                 <div id="cd-cchat-feed"></div>
