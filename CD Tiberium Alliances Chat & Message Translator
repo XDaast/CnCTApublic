@@ -2,7 +2,7 @@
 // @name           Tiberium Alliances Chat & Message Translator
 // @version        1.9.10
 // @namespace      https://alliances.commandandconquer.com/
-// @description    Faction-themed (GDI/Nod) movable custom chat overlay with native tab icons, mdChat live stream hook, SHOCKR spawn alert capture, Paste Coords bridge, CiC/Leader-aware Officer tab, All/Whisper/Alliance/Officer/Global tabs, message history cache, inline Auto-TR toggle, clickable player names & coordinates, mail box Tr, highlight-to-translate, outbound !tr & GitHub update check
+// @description    Faction-themed (GDI/Nod) movable custom chat overlay with native tab icons, mdChat live stream hook, all-channel SHOCKR spawn alert broadcast, Paste Coords bridge, CiC/Leader-aware Officer tab, All/Whisper/Alliance/Officer/Global tabs, message history cache, inline Auto-TR toggle, clickable player names & coordinates, mail box Tr, highlight-to-translate, outbound !tr & GitHub update check
 // @updateURL      https://raw.githubusercontent.com/XDaast/CnCTApublic/master/CD%20Tiberium%20Alliances%20Chat%20%26%20Message%20Translator
 // @downloadURL    https://raw.githubusercontent.com/XDaast/CnCTApublic/master/CD%20Tiberium%20Alliances%20Chat%20%26%20Message%20Translator
 // @match          https://*.alliances.commandandconquer.com/*/index.aspx*
@@ -715,6 +715,10 @@
             // Filtering and outbound routing are handled directly by activeChannel and sendViaNativeInput().
         }
 
+        function isSpawnAlertText(text) {
+            return /\b(?:camp|outpost|lair|forgotten)\b.*\bspawn(?:ed)?\b|\bnew\s+\d+(?:\.\d+)?\b.*\bat\s+\d{1,4}:\d{1,4}/i.test(String(text || ''));
+        }
+
         function hookClientLibChat() {
             if (window.__cdClientLibChatHooked) return;
             try {
@@ -755,11 +759,13 @@
                         timeLabel = rawTime.trim();
                     }
 
-                    const channel = classifyChannel(rawCh, `[${rawCh}] [${sender}]: ${body}`);
+                    const broadcastAll = isSpawnAlertText(body);
+                    const channel = broadcastAll ? 'all' : classifyChannel(rawCh, `[${rawCh}] [${sender}]: ${body}`);
                     const channelLabel = rawCh || (
-                        channel === 'alliances' ? 'Alliance' :
-                            channel === 'officer' ? 'Officer' :
-                                channel === 'whisper' ? 'Whisper' : 'Global'
+                        broadcastAll ? 'Spawn' :
+                            channel === 'alliances' ? 'Alliance' :
+                                channel === 'officer' ? 'Officer' :
+                                    channel === 'whisper' ? 'Whisper' : 'Global'
                     );
 
                     recordChatMessage({
@@ -767,7 +773,8 @@
                         channel,
                         channelLabel,
                         sender: sender || 'Chat',
-                        body
+                        body,
+                        broadcastAll
                     });
                     syncChatViews();
                 };
@@ -805,22 +812,28 @@
         function parseChatLine(line) {
             let m = line.match(/^(\d{1,2}:\d{2}(?::\d{2})?)\s*\[([^\]]+)\]\s*\[([^\]]+)\]:\s*(.+)$/);
             if (m) {
+                const body = m[4].trim();
+                const broadcastAll = isSpawnAlertText(body);
                 return {
                     time: m[1],
-                    channel: classifyChannel(m[2], line),
+                    channel: broadcastAll ? 'all' : classifyChannel(m[2], line),
                     channelLabel: m[2].trim(),
                     sender: m[3].trim(),
-                    body: m[4].trim()
+                    body,
+                    broadcastAll
                 };
             }
             m = line.match(/^\[([^\]]+)\]\s*\[([^\]]+)\]:\s*(.+)$/);
             if (m) {
+                const body = m[3].trim();
+                const broadcastAll = isSpawnAlertText(body);
                 return {
                     time: nowTime(),
-                    channel: classifyChannel(m[1], line),
+                    channel: broadcastAll ? 'all' : classifyChannel(m[1], line),
                     channelLabel: m[1].trim(),
                     sender: m[2].trim(),
-                    body: m[3].trim()
+                    body,
+                    broadcastAll
                 };
             }
             m = line.match(/^(?:(\d{1,2}:\d{2}(?::\d{2})?)\s+)?whisper\s+to\s+\[([^\]]+)\]:\s*(.+)$/i);
@@ -830,7 +843,8 @@
                     channel: 'whisper',
                     channelLabel: 'Whisper →',
                     sender: m[2].trim(),
-                    body: m[3].trim()
+                    body: m[3].trim(),
+                    broadcastAll: false
                 };
             }
             m = line.match(/^(?:(\d{1,2}:\d{2}(?::\d{2})?)\s+)?\[([^\]]+)\]\s+whispers\s+to\s+you:\s*(.+)$/i);
@@ -840,20 +854,23 @@
                     channel: 'whisper',
                     channelLabel: 'Whisper ←',
                     sender: m[2].trim(),
-                    body: m[3].trim()
+                    body: m[3].trim(),
+                    broadcastAll: false
                 };
             }
 
             // Fallback for SHOCKR spawn / system alerts such as "[ST] New 64.61 Camp spawned at 241:250"
             const clean = String(line || '').trim();
             if (clean.length >= 6 && !/^(no\s+\w+\s+messages|type\s+message|send)$/i.test(clean)) {
+                const broadcastAll = isSpawnAlertText(clean);
                 const tagMatch = clean.match(/^\[([^\]]+)\]\s*(.+)$/);
                 return {
                     time: nowTime(),
                     channel: 'all',
                     channelLabel: tagMatch ? tagMatch[1].trim() : 'Spawn',
                     sender: 'System',
-                    body: tagMatch ? tagMatch[2].trim() : clean
+                    body: tagMatch ? tagMatch[2].trim() : clean,
+                    broadcastAll
                 };
             }
 
@@ -1294,6 +1311,7 @@
 
                     const combined = [...messageHistory, ...activeOpt].filter(item => {
                         if (activeChannel === 'all') return true;
+                        if (item.broadcastAll) return true;
                         return item.channel === activeChannel;
                     });
 
@@ -1468,7 +1486,7 @@
                 syncChatViews();
                 if (syncTimerId) clearInterval(syncTimerId);
                 syncTimerId = setInterval(syncChatViews, 400);
-                console.log(`[TA Translator] v1.9.10 Loaded (mdChat hook + GitHub update check + Tab icons + SHOCKR spawn capture + CiC/Leader Officer tab + !tr support, target: ${CONFIG.targetLang})`);
+                console.log(`[TA Translator] v1.9.10 Loaded (mdChat hook + All-channel spawn alerts + GitHub update check + Tab icons + CiC/Leader Officer tab + !tr support, target: ${CONFIG.targetLang})`);
             } else {
                 setTimeout(init, 1000);
             }
