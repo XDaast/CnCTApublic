@@ -2,7 +2,7 @@
 // @name           Tiberium Alliances Chat & Message Translator
 // @version        1.9.10
 // @namespace      https://alliances.commandandconquer.com/
-// @description    Faction-themed (GDI/Nod) movable custom chat overlay with native tab icons, SHOCKR spawn alert capture, Paste Coords bridge, CiC/Leader-aware Officer tab, All/Whisper/Alliance/Officer/Global tabs, message history cache, inline Auto-TR toggle, clickable player names & coordinates, mail box Tr, highlight-to-translate, outbound !tr & GitHub update check
+// @description    Faction-themed (GDI/Nod) movable custom chat overlay with native tab icons, mdChat live stream hook, SHOCKR spawn alert capture, Paste Coords bridge, CiC/Leader-aware Officer tab, All/Whisper/Alliance/Officer/Global tabs, message history cache, inline Auto-TR toggle, clickable player names & coordinates, mail box Tr, highlight-to-translate, outbound !tr & GitHub update check
 // @updateURL      https://raw.githubusercontent.com/XDaast/CnCTApublic/master/CD%20Tiberium%20Alliances%20Chat%20%26%20Message%20Translator
 // @downloadURL    https://raw.githubusercontent.com/XDaast/CnCTApublic/master/CD%20Tiberium%20Alliances%20Chat%20%26%20Message%20Translator
 // @match          https://*.alliances.commandandconquer.com/*/index.aspx*
@@ -712,8 +712,94 @@
         }
 
         function syncNativeChatTab(_channel) {
-            // Native TA chat uses slash commands (/a, /o, /g, /w) rather than clickable text tabs.
             // Filtering and outbound routing are handled directly by activeChannel and sendViaNativeInput().
+        }
+
+        function hookClientLibChat() {
+            if (window.__cdClientLibChatHooked) return;
+            try {
+                const md = typeof ClientLib !== 'undefined' && ClientLib.Data && ClientLib.Data.MainData && typeof ClientLib.Data.MainData.GetInstance === 'function'
+                    ? ClientLib.Data.MainData.GetInstance()
+                    : null;
+                const mdChat = md && typeof md.get_Chat === 'function' ? md.get_Chat() : null;
+                if (!mdChat) return;
+
+                window.__cdClientLibChatHooked = true;
+
+                const ingestRawMsg = (msg) => {
+                    if (!msg || typeof msg !== 'object') return;
+
+                    const body = String(
+                        msg.m ?? msg.message ?? msg.Message ?? msg.text ?? msg.Text ?? ''
+                    ).trim();
+                    if (!body) return;
+
+                    const sender = String(
+                        msg.s ?? msg.sender ?? msg.Sender ?? msg.player ?? msg.PlayerName ?? 'Chat'
+                    ).trim();
+
+                    const rawCh = String(
+                        msg.c ?? msg.channel ?? msg.Channel ?? msg.ch ?? ''
+                    ).trim();
+
+                    const rawTime = msg.t ?? msg.time ?? msg.Time ?? null;
+                    let timeLabel = nowTime();
+                    if (typeof rawTime === 'number' && Number.isFinite(rawTime) && rawTime > 0) {
+                        const d = new Date(rawTime > 1e12 ? rawTime : rawTime * 1000);
+                        if (!Number.isNaN(d.getTime())) {
+                            timeLabel = [d.getHours(), d.getMinutes(), d.getSeconds()]
+                                .map(n => String(n).padStart(2, '0'))
+                                .join(':');
+                        }
+                    } else if (typeof rawTime === 'string' && rawTime.trim()) {
+                        timeLabel = rawTime.trim();
+                    }
+
+                    const channel = classifyChannel(rawCh, `[${rawCh}] [${sender}]: ${body}`);
+                    const channelLabel = rawCh || (
+                        channel === 'alliances' ? 'Alliance' :
+                            channel === 'officer' ? 'Officer' :
+                                channel === 'whisper' ? 'Whisper' : 'Global'
+                    );
+
+                    recordChatMessage({
+                        time: timeLabel,
+                        channel,
+                        channelLabel,
+                        sender: sender || 'Chat',
+                        body
+                    });
+                    syncChatViews();
+                };
+
+                if (typeof mdChat.Update === 'function') {
+                    const origUpdate = mdChat.Update;
+                    mdChat.Update = function (n, t) {
+                        try {
+                            const groups = t && Array.isArray(t.l) ? t.l : [];
+                            for (const grp of groups) {
+                                const msgs = grp && Array.isArray(grp.l) ? grp.l : [];
+                                for (const m of msgs) ingestRawMsg(m);
+                            }
+                        } catch (_) { }
+                        return origUpdate.apply(this, arguments);
+                    };
+                }
+
+                if (mdChat.MKDSBB && typeof mdChat.MKDSBB.YPVAGU === 'function') {
+                    const origDispatch = mdChat.MKDSBB.YPVAGU;
+                    mdChat.MKDSBB.YPVAGU = function (msg) {
+                        try {
+                            ingestRawMsg(msg);
+                        } catch (_) { }
+                        return origDispatch.apply(this, arguments);
+                    };
+                }
+            } catch (_) { }
+        }
+
+        function syncChatFromClientLib() {
+            hookClientLibChat();
         }
 
         function parseChatLine(line) {
@@ -1158,6 +1244,8 @@
         }
 
         function syncChatViews() {
+            syncChatFromClientLib();
+
             const panel = document.getElementById('cd-custom-chat-box');
             const native = findNativeChat();
 
@@ -1189,9 +1277,11 @@
                 const feedEl = document.getElementById('cd-cchat-feed');
                 if (feedEl) {
                     const wasNearBottom = (feedEl.scrollHeight - feedEl.scrollTop - feedEl.clientHeight) < 36;
-                    const rawLines = (native.box.innerText || '').split('\n').map(s => s.trim()).filter(Boolean);
-                    const parsed = rawLines.map(parseChatLine).filter(Boolean);
-                    parsed.forEach(recordChatMessage);
+                    if (native && native.box) {
+                        const rawLines = (native.box.innerText || '').split('\n').map(s => s.trim()).filter(Boolean);
+                        const parsed = rawLines.map(parseChatLine).filter(Boolean);
+                        parsed.forEach(recordChatMessage);
+                    }
 
                     const cutoff = Date.now() - 8000;
                     while (optimisticMessages.length && optimisticMessages[0].createdAt < cutoff) {
@@ -1369,6 +1459,7 @@
             if (typeof qx !== 'undefined' && qx.core.Init.getApplication() && qx.core.Init.getApplication().initDone) {
                 injectStyles();
                 createCustomChatBox();
+                hookClientLibChat();
                 setupPasteCoordsBridge();
                 setupSelectionTranslate();
                 scanNode(document.body);
@@ -1377,7 +1468,7 @@
                 syncChatViews();
                 if (syncTimerId) clearInterval(syncTimerId);
                 syncTimerId = setInterval(syncChatViews, 400);
-                console.log(`[TA Translator] v1.9.10 Loaded (GitHub update check + Tab icons + SHOCKR spawn capture + CiC/Leader Officer tab + !tr support, target: ${CONFIG.targetLang})`);
+                console.log(`[TA Translator] v1.9.10 Loaded (mdChat hook + GitHub update check + Tab icons + SHOCKR spawn capture + CiC/Leader Officer tab + !tr support, target: ${CONFIG.targetLang})`);
             } else {
                 setTimeout(init, 1000);
             }
