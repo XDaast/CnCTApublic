@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name           Tiberium Alliances Chat & Message Translator
-// @version        1.9.10
+// @name           CD Tiberium Alliances Chat & Message Translator
+// @version        1.9.14
 // @namespace      https://alliances.commandandconquer.com/
-// @description    Faction-themed (GDI/Nod) movable custom chat overlay with native tab icons, mdChat live stream hook, all-channel SHOCKR spawn alert broadcast, Paste Coords bridge, CiC/Leader-aware Officer tab, All/Whisper/Alliance/Officer/Global tabs, message history cache, inline Auto-TR toggle, clickable player names & coordinates, mail box Tr, highlight-to-translate, outbound !tr & GitHub update check
+// @description    Faction-themed (GDI/Nod) movable & resizable custom chat overlay with native tab icons, mdChat live stream hook, all-channel SHOCKR spawn alert broadcast, Alliance default channel, active-channel input badge, locked parallel sizing, Paste Coords bridge, CiC/Leader-aware Officer tab, All/Whisper/Alliance/Officer/Global tabs, message history cache, inline Auto-TR toggle, clickable player names & coordinates, mail box Tr, highlight-to-translate, outbound !tr & GitHub update check
 // @updateURL      https://raw.githubusercontent.com/XDaast/CnCTApublic/master/CD%20Tiberium%20Alliances%20Chat%20%26%20Message%20Translator
 // @downloadURL    https://raw.githubusercontent.com/XDaast/CnCTApublic/master/CD%20Tiberium%20Alliances%20Chat%20%26%20Message%20Translator
 // @match          https://*.alliances.commandandconquer.com/*/index.aspx*
@@ -16,7 +16,7 @@
     const main = function () {
         'use strict';
 
-        const SCRIPT_VERSION = '1.9.10';
+        const SCRIPT_VERSION = '1.9.14';
         const GITHUB_RAW_SCRIPT_URL = 'https://raw.githubusercontent.com/XDaast/CnCTApublic/master/CD%20Tiberium%20Alliances%20Chat%20%26%20Message%20Translator';
         const GITHUB_REPO_URL = 'https://github.com/XDaast/CnCTApublic';
 
@@ -31,18 +31,23 @@
             popupBorder: '#4da6ff'
         };
 
+        const DEFAULT_CHAT_SIZE = { width: 560, height: 240 };
+        const MIN_CHAT_SIZE = { width: 420, height: 180 };
         const CUSTOM_CHAT_POS_KEY = 'cd_custom_chat_pos_v1';
+        const CUSTOM_CHAT_SIZE_KEY = 'cd_custom_chat_size_v1';
         const translationCache = new Map();
         const pendingChatKeys = new Set();
         const optimisticMessages = [];
         const messageHistory = [];
         const seenMessageKeys = new Set();
 
-        let activeChannel = 'all'; // 'all' | 'whisper' | 'alliances' | 'officer' | 'global'
+        let activeChannel = 'alliances'; // 'all' | 'whisper' | 'alliances' | 'officer' | 'global'
         let nativeHidden = false;
         let lastNativeTarget = null;
         let customChatDragging = false;
+        let customChatResizing = false;
         let customChatManualPos = null;
+        let customChatLockedSize = { ...DEFAULT_CHAT_SIZE };
         let lastSeenNativeCoordsToken = '';
         let syncTimerId = null;
         let activePopup = null;
@@ -54,6 +59,54 @@
                 customChatManualPos = { left: savedPos.left, top: savedPos.top };
             }
         } catch (_) { }
+
+        try {
+            const savedSize = JSON.parse(localStorage.getItem(CUSTOM_CHAT_SIZE_KEY) || 'null');
+            if (savedSize && typeof savedSize.width === 'number' && typeof savedSize.height === 'number' &&
+                savedSize.width >= MIN_CHAT_SIZE.width && savedSize.height >= MIN_CHAT_SIZE.height) {
+                customChatLockedSize = {
+                    width: Math.round(savedSize.width),
+                    height: Math.round(savedSize.height)
+                };
+            }
+        } catch (_) { }
+
+        function getChannelMeta(ch) {
+            switch (ch) {
+                case 'whisper':
+                    return { badge: 'WHISPER', label: 'Whisper', placeholder: 'Whisper (/w Name msg) or !tr de hi...' };
+                case 'officer':
+                    return { badge: 'OFFICER', label: 'Officer', placeholder: 'Send to Officer chat or !tr de hi...' };
+                case 'global':
+                    return { badge: 'GLOBAL', label: 'Global', placeholder: 'Send to Global chat or !tr de hi...' };
+                case 'all':
+                    return { badge: 'ALL', label: 'All', placeholder: 'Send message (/a, /o, /g, /w) or !tr...' };
+                case 'alliances':
+                default:
+                    return { badge: 'ALLIANCE', label: 'Alliance', placeholder: 'Send to Alliance chat or !tr de hi...' };
+            }
+        }
+
+        function updateChannelIndicator(panel) {
+            if (!panel) return;
+            const meta = getChannelMeta(activeChannel);
+
+            panel.querySelectorAll('#cd-cchat-tabs button').forEach(b => {
+                b.classList.toggle('is-active', b.dataset.ch === activeChannel);
+            });
+
+            const badgeEl = panel.querySelector('#cd-cchat-channel-badge');
+            if (badgeEl) {
+                badgeEl.textContent = meta.badge;
+                badgeEl.dataset.ch = activeChannel;
+                badgeEl.title = `Active outbound channel: ${meta.label}`;
+            }
+
+            const inputEl = panel.querySelector('#cd-cchat-input');
+            if (inputEl && document.activeElement !== inputEl) {
+                inputEl.placeholder = meta.placeholder;
+            }
+        }
 
         function compareVersions(a, b) {
             const pa = String(a || '0').split('.').map(n => parseInt(n, 10) || 0);
@@ -215,10 +268,8 @@
             officerBtn.style.display = canSeeOfficer ? '' : 'none';
 
             if (!canSeeOfficer && activeChannel === 'officer') {
-                activeChannel = 'all';
-                panel.querySelectorAll('#cd-cchat-tabs button').forEach(b => {
-                    b.classList.toggle('is-active', b.dataset.ch === activeChannel);
-                });
+                activeChannel = 'alliances';
+                updateChannelIndicator(panel);
             }
         }
 
@@ -436,6 +487,8 @@
                     z-index: 2147483646;
                     display: none;
                     flex-direction: column;
+                    min-width: 420px;
+                    min-height: 180px;
                     background: rgba(12, 20, 31, 0.96);
                     border: 1px solid #38bdf8;
                     border-radius: 6px;
@@ -588,8 +641,9 @@
                 }
                 #cd-cchat-form {
                     display: flex;
+                    align-items: center;
                     gap: 4px;
-                    padding: 5px;
+                    padding: 5px 18px 5px 5px;
                     background: linear-gradient(180deg, #101b29 0%, #0b131e 100%);
                     border-top: 1px solid #2b4c70;
                 }
@@ -597,8 +651,41 @@
                     background: linear-gradient(180deg, #1b0b0f 0%, #12080b 100%);
                     border-top-color: #5c1d28;
                 }
+                #cd-cchat-channel-badge {
+                    flex-shrink: 0;
+                    padding: 3px 6px;
+                    border-radius: 3px;
+                    font-size: 10px;
+                    font-weight: 700;
+                    letter-spacing: 0.03em;
+                    background: rgba(2, 132, 199, 0.25);
+                    color: #bae6fd;
+                    border: 1px solid rgba(125, 211, 252, 0.45);
+                    user-select: none;
+                }
+                #cd-custom-chat-box[data-faction="nod"] #cd-cchat-channel-badge {
+                    background: rgba(185, 28, 28, 0.28);
+                    color: #fecaca;
+                    border-color: rgba(248, 113, 113, 0.45);
+                }
+                #cd-cchat-channel-badge[data-ch="whisper"] {
+                    background: rgba(124, 58, 237, 0.28);
+                    color: #ddd6fe;
+                    border-color: rgba(196, 181, 253, 0.5);
+                }
+                #cd-cchat-channel-badge[data-ch="officer"] {
+                    background: rgba(180, 83, 9, 0.3);
+                    color: #fde68a;
+                    border-color: rgba(252, 211, 77, 0.5);
+                }
+                #cd-cchat-channel-badge[data-ch="global"] {
+                    background: rgba(15, 118, 110, 0.28);
+                    color: #99f6e4;
+                    border-color: rgba(94, 234, 212, 0.45);
+                }
                 #cd-cchat-input {
                     flex: 1;
+                    min-width: 0;
                     background: rgba(5, 10, 18, 0.88);
                     color: #f8fafc;
                     border: 1px solid rgba(125, 211, 252, 0.32);
@@ -624,6 +711,19 @@
                 #cd-custom-chat-box[data-faction="nod"] #cd-cchat-send {
                     background: #b91c1c;
                     border-color: #ef4444;
+                }
+                #cd-cchat-resize-handle {
+                    position: absolute;
+                    right: 0;
+                    bottom: 0;
+                    width: 14px;
+                    height: 14px;
+                    cursor: nwse-resize;
+                    user-select: none;
+                    background: linear-gradient(135deg, transparent 50%, rgba(125, 211, 252, 0.65) 50%);
+                }
+                #cd-custom-chat-box[data-faction="nod"] #cd-cchat-resize-handle {
+                    background: linear-gradient(135deg, transparent 50%, rgba(248, 113, 113, 0.75) 50%);
                 }
             `;
             document.head.appendChild(style);
@@ -1079,12 +1179,16 @@
 
         function applyCustomChatPosition(panel, nativeRect) {
             if (!panel) return;
-            if (nativeRect) {
-                panel.style.width = `${Math.round(nativeRect.width)}px`;
-                panel.style.height = `${Math.round(nativeRect.height)}px`;
+
+            if (!customChatResizing) {
+                const size = customChatLockedSize || DEFAULT_CHAT_SIZE;
+                const w = `${Math.round(size.width)}px`;
+                const h = `${Math.round(size.height)}px`;
+                if (panel.style.width !== w) panel.style.width = w;
+                if (panel.style.height !== h) panel.style.height = h;
             }
 
-            if (customChatDragging) return;
+            if (customChatDragging || customChatResizing) return;
 
             const maxLeft = Math.max(4, window.innerWidth - panel.offsetWidth - 4);
             const maxTop = Math.max(4, window.innerHeight - panel.offsetHeight - 4);
@@ -1111,12 +1215,12 @@
                     <span id="cd-cchat-title">CD Chat</span>
                     <span style="display:inline-flex;gap:4px;align-items:center;">
                         <button id="cd-cchat-auto-tr-btn" type="button" title="Toggle automatic translation in chat">Auto-TR (${CONFIG.targetLang.toUpperCase()}): ${CONFIG.autoTranslate ? 'ON' : 'OFF'}</button>
-                        <button id="cd-cchat-snap-btn" type="button" title="Snap back over native chat window">Snap</button>
+                        <button id="cd-cchat-snap-btn" type="button" title="Snap back over native chat window and reset size">Snap</button>
                         <button id="cd-cchat-toggle-native" type="button">Hide Native</button>
                     </span>
                 </div>
                 <div id="cd-cchat-tabs">
-                    <button type="button" data-ch="all" class="is-active">All</button>
+                    <button type="button" data-ch="all">All</button>
                     <button type="button" data-ch="whisper">Whisper</button>
                     <button type="button" data-ch="alliances">Alliance</button>
                     <button type="button" data-ch="officer">Officer</button>
@@ -1124,12 +1228,15 @@
                 </div>
                 <div id="cd-cchat-feed"></div>
                 <form id="cd-cchat-form">
-                    <input id="cd-cchat-input" type="text" placeholder="Type message, /w Name msg, or !tr de hi..." />
+                    <span id="cd-cchat-channel-badge" data-ch="alliances">ALLIANCE</span>
+                    <input id="cd-cchat-input" type="text" placeholder="Send to Alliance chat or !tr de hi..." />
                     <button id="cd-cchat-send" type="submit">Send</button>
                 </form>
+                <div id="cd-cchat-resize-handle" title="Drag to resize chat box"></div>
             `;
             document.body.appendChild(panel);
             updateOfficerTabVisibility(panel);
+            updateChannelIndicator(panel);
             applyNativeTabIcons(panel);
             checkGitHubUpdate(panel);
 
@@ -1143,9 +1250,7 @@
             panel.querySelectorAll('#cd-cchat-tabs button').forEach(btn => {
                 btn.addEventListener('click', () => {
                     activeChannel = btn.dataset.ch;
-                    panel.querySelectorAll('#cd-cchat-tabs button').forEach(b => {
-                        b.classList.toggle('is-active', b.dataset.ch === activeChannel);
-                    });
+                    updateChannelIndicator(panel);
                     syncNativeChatTab(activeChannel);
                     syncChatViews();
                 });
@@ -1155,8 +1260,10 @@
             snapBtn.addEventListener('click', (e) => {
                 e.stopPropagation();
                 customChatManualPos = null;
+                customChatLockedSize = { ...DEFAULT_CHAT_SIZE };
                 try {
                     localStorage.removeItem(CUSTOM_CHAT_POS_KEY);
+                    localStorage.setItem(CUSTOM_CHAT_SIZE_KEY, JSON.stringify(customChatLockedSize));
                 } catch (_) { }
                 syncChatViews();
             });
@@ -1205,7 +1312,37 @@
                 e.preventDefault();
             }, true);
 
+            const resizeHandle = panel.querySelector('#cd-cchat-resize-handle');
+            let resizeStartX = 0;
+            let resizeStartY = 0;
+            let resizeStartW = DEFAULT_CHAT_SIZE.width;
+            let resizeStartH = DEFAULT_CHAT_SIZE.height;
+
+            resizeHandle.addEventListener('mousedown', (e) => {
+                if (e.button !== 0) return;
+                const rect = panel.getBoundingClientRect();
+                customChatResizing = true;
+                resizeStartX = e.clientX;
+                resizeStartY = e.clientY;
+                resizeStartW = rect.width;
+                resizeStartH = rect.height;
+                e.preventDefault();
+                e.stopPropagation();
+            }, true);
+
             document.addEventListener('mousemove', (e) => {
+                if (customChatResizing) {
+                    const rect = panel.getBoundingClientRect();
+                    const maxW = Math.max(MIN_CHAT_SIZE.width, window.innerWidth - rect.left - 4);
+                    const maxH = Math.max(MIN_CHAT_SIZE.height, window.innerHeight - rect.top - 4);
+                    const nextW = Math.min(maxW, Math.max(MIN_CHAT_SIZE.width, Math.round(resizeStartW + (e.clientX - resizeStartX))));
+                    const nextH = Math.min(maxH, Math.max(MIN_CHAT_SIZE.height, Math.round(resizeStartH + (e.clientY - resizeStartY))));
+                    customChatLockedSize = { width: nextW, height: nextH };
+                    panel.style.width = `${nextW}px`;
+                    panel.style.height = `${nextH}px`;
+                    return;
+                }
+
                 if (!customChatDragging) return;
                 const maxLeft = Math.max(4, window.innerWidth - panel.offsetWidth - 4);
                 const maxTop = Math.max(4, window.innerHeight - panel.offsetHeight - 4);
@@ -1217,6 +1354,14 @@
             }, true);
 
             document.addEventListener('mouseup', () => {
+                if (customChatResizing) {
+                    customChatResizing = false;
+                    if (customChatLockedSize) {
+                        try {
+                            localStorage.setItem(CUSTOM_CHAT_SIZE_KEY, JSON.stringify(customChatLockedSize));
+                        } catch (_) { }
+                    }
+                }
                 if (!customChatDragging) return;
                 customChatDragging = false;
                 if (customChatManualPos) {
@@ -1283,6 +1428,7 @@
                 panel.style.display = 'flex';
                 const faction = applyFactionTheme(panel);
                 updateOfficerTabVisibility(panel);
+                updateChannelIndicator(panel);
                 applyNativeTabIcons(panel);
                 applyCustomChatPosition(panel, native.rect);
 
@@ -1316,14 +1462,8 @@
                     });
 
                     if (!combined.length) {
-                        const labelMap = {
-                            all: 'All',
-                            whisper: 'Whisper',
-                            alliances: 'Alliance',
-                            officer: 'Officer',
-                            global: 'Global'
-                        };
-                        feedEl.innerHTML = `<div style="color:#8b949e;padding:6px 4px;font-style:italic;">No ${escapeHtml(labelMap[activeChannel] || activeChannel)} messages captured yet.</div>`;
+                        const meta = getChannelMeta(activeChannel);
+                        feedEl.innerHTML = `<div style="color:#8b949e;padding:6px 4px;font-style:italic;">No ${escapeHtml(meta.label)} messages captured yet.</div>`;
                     } else {
                         feedEl.innerHTML = combined.map(item => {
                             let trHtml = '';
@@ -1486,7 +1626,7 @@
                 syncChatViews();
                 if (syncTimerId) clearInterval(syncTimerId);
                 syncTimerId = setInterval(syncChatViews, 400);
-                console.log(`[TA Translator] v1.9.10 Loaded (mdChat hook + All-channel spawn alerts + GitHub update check + Tab icons + CiC/Leader Officer tab + !tr support, target: ${CONFIG.targetLang})`);
+                console.log(`[TA Translator] v1.9.14 Loaded (Resizable + 560x240 default + Alliance default + Active channel badge + mdChat hook + All-channel spawn alerts, target: ${CONFIG.targetLang})`);
             } else {
                 setTimeout(init, 1000);
             }
