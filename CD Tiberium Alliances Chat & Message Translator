@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name           CD Tiberium Alliances Chat & Message Translator
-// @version        1.9.20
+// @version        1.9.23
 // @namespace      https://alliances.commandandconquer.com/
 // @description    Faction-themed (GDI/Nod) movable & resizable custom chat overlay with native tab icons, mdChat live stream hook, background Alliance tab peek sync, all-channel SHOCKR spawn alert broadcast, Alliance default channel, active-channel input badge, locked parallel sizing, Paste Coords bridge, CiC/Leader-aware Officer tab, All/Whisper/Alliance/Officer/Global tabs, message history cache, inline Auto-TR toggle, clickable player names & coordinates, mail box Tr, highlight-to-translate, outbound !tr & GitHub update check
 // @updateURL      https://raw.githubusercontent.com/XDaast/CnCTApublic/master/CD%20Tiberium%20Alliances%20Chat%20%26%20Message%20Translator
@@ -16,7 +16,7 @@
     const main = function () {
         'use strict';
 
-        const SCRIPT_VERSION = '1.9.20';
+        const SCRIPT_VERSION = '1.9.23';
         const GITHUB_RAW_SCRIPT_URL = 'https://raw.githubusercontent.com/XDaast/CnCTApublic/master/CD%20Tiberium%20Alliances%20Chat%20%26%20Message%20Translator';
         const GITHUB_REPO_URL = 'https://github.com/XDaast/CnCTApublic';
 
@@ -38,11 +38,13 @@
         const CUSTOM_CHAT_SIZE_KEY = 'cd_custom_chat_size_v1';
         const ALLIANCE_PEEK_INTERVAL_MS = 10000;
         const ALLIANCE_PEEK_RENDER_DELAY_MS = 500;
+        const SPAWN_DEDUP_WINDOW_MS = 60000;
         const translationCache = new Map();
         const pendingChatKeys = new Set();
         const optimisticMessages = [];
         const messageHistory = [];
         const seenMessageKeys = new Set();
+        const recentAlertTimestamps = new Map();
 
         let activeChannel = 'alliances';
         let nativeHidden = false;
@@ -181,11 +183,21 @@
         }
 
         function makeMessageKey(item) {
-            return `${item.time || ''}|${item.channel}|${item.sender}|${item.body}`;
+            const timePart = item.stableKey ? '' : (item.time || '');
+            return `${timePart}|${item.channel}|${item.sender}|${item.body}`;
         }
 
         function recordChatMessage(item) {
             if (!item || !item.body) return;
+
+            if (item.broadcastAll || isSpawnAlertText(item.body)) {
+                const now = Date.now();
+                const alertKey = item.body.trim().toLowerCase();
+                const lastSeen = recentAlertTimestamps.get(alertKey) || 0;
+                if (now - lastSeen < SPAWN_DEDUP_WINDOW_MS) return;
+                recentAlertTimestamps.set(alertKey, now);
+            }
+
             const key = makeMessageKey(item);
             if (seenMessageKeys.has(key)) return;
             seenMessageKeys.add(key);
@@ -194,6 +206,38 @@
                 const oldest = messageHistory.shift();
                 if (oldest) seenMessageKeys.delete(makeMessageKey(oldest));
             }
+        }
+
+        function getElementTextForChat(el) {
+            if (!el) return '';
+            const visibleText = el.innerText || '';
+            if (visibleText.trim()) return visibleText;
+
+            const parts = [];
+            const walk = (node) => {
+                if (!node) return;
+                if (node.nodeType === Node.TEXT_NODE) {
+                    const t = node.nodeValue || '';
+                    if (t.trim()) parts.push(t.trim());
+                    return;
+                }
+                if (node.nodeType === Node.ELEMENT_NODE) {
+                    const tag = node.tagName;
+                    if (tag === 'BR') {
+                        parts.push('\n');
+                        return;
+                    }
+                    const beforeLen = parts.length;
+                    for (const child of node.childNodes) {
+                        walk(child);
+                    }
+                    if (parts.length > beforeLen && /^(DIV|P|TR|LI|BLOCKQUOTE)$/.test(tag)) {
+                        parts.push('\n');
+                    }
+                }
+            };
+            walk(el);
+            return parts.join(' ').replace(/\s*\n\s*/g, '\n').trim();
         }
 
         function detectPlayerFaction() {
@@ -866,7 +910,7 @@
             const sourceEl = pane || nativeBox;
             if (!sourceEl) return { text: '', sawAlliance: false };
 
-            const paneText = sourceEl.innerText || '';
+            const paneText = getElementTextForChat(sourceEl);
             const rawLines = paneText.split('\n').map(s => s.trim()).filter(Boolean);
             const parsed = rawLines.map(parseChatLine).filter(Boolean);
             let sawAlliance = /\[alliance\]/i.test(paneText);
@@ -935,7 +979,7 @@
                 }
 
                 const paneEl = native.box.querySelector('.qx-tabview-chat-pane') || document.querySelector('.qx-tabview-chat-pane');
-                const beforeText = paneEl ? (paneEl.innerText || '') : '';
+                const beforeText = paneEl ? getElementTextForChat(paneEl) : '';
 
                 if (CONFIG.debugPeek) {
                     console.log('[CD Chat Peek] scanning tab', targetIdx, 'from startTab', startIdx, 'savedChannel', savedChannel);
@@ -975,15 +1019,12 @@
         }
 
         function hookClientLibChat() {
-            if (window.__cdClientLibChatHooked) return;
             try {
                 const md = typeof ClientLib !== 'undefined' && ClientLib.Data && ClientLib.Data.MainData && typeof ClientLib.Data.MainData.GetInstance === 'function'
                     ? ClientLib.Data.MainData.GetInstance()
                     : null;
                 const mdChat = md && typeof md.get_Chat === 'function' ? md.get_Chat() : null;
                 if (!mdChat) return;
-
-                window.__cdClientLibChatHooked = true;
 
                 const ingestRawMsg = (msg) => {
                     if (!msg || typeof msg !== 'object') return;
@@ -1003,15 +1044,18 @@
 
                     const rawTime = msg.t ?? msg.time ?? msg.Time ?? null;
                     let timeLabel = nowTime();
+                    let hasExplicitTime = false;
                     if (typeof rawTime === 'number' && Number.isFinite(rawTime) && rawTime > 0) {
                         const d = new Date(rawTime > 1e12 ? rawTime : rawTime * 1000);
                         if (!Number.isNaN(d.getTime())) {
                             timeLabel = [d.getHours(), d.getMinutes(), d.getSeconds()]
                                 .map(n => String(n).padStart(2, '0'))
                                 .join(':');
+                            hasExplicitTime = true;
                         }
                     } else if (typeof rawTime === 'string' && rawTime.trim()) {
                         timeLabel = rawTime.trim();
+                        hasExplicitTime = true;
                     }
 
                     const broadcastAll = isSpawnAlertText(body);
@@ -1029,9 +1073,26 @@
                         channelLabel,
                         sender: sender || 'Chat',
                         body,
-                        broadcastAll
+                        broadcastAll,
+                        stableKey: !hasExplicitTime
                     });
                 };
+
+                for (const propKey of Object.keys(mdChat)) {
+                    const val = mdChat[propKey];
+                    if (Array.isArray(val)) {
+                        for (const entry of val) {
+                            if (entry && Array.isArray(entry.l)) {
+                                for (const m of entry.l) ingestRawMsg(m);
+                            } else {
+                                ingestRawMsg(entry);
+                            }
+                        }
+                    }
+                }
+
+                if (window.__cdClientLibChatHooked) return;
+                window.__cdClientLibChatHooked = true;
 
                 if (typeof mdChat.Update === 'function') {
                     const origUpdate = mdChat.Update;
@@ -1074,7 +1135,8 @@
                     channelLabel: m[2].trim(),
                     sender: m[3].trim(),
                     body,
-                    broadcastAll
+                    broadcastAll,
+                    stableKey: false
                 };
             }
             m = line.match(/^\[([^\]]+)\]\s*\[([^\]]+)\]:\s*(.+)$/);
@@ -1087,7 +1149,8 @@
                     channelLabel: m[1].trim(),
                     sender: m[2].trim(),
                     body,
-                    broadcastAll
+                    broadcastAll,
+                    stableKey: true
                 };
             }
             m = line.match(/^(?:(\d{1,2}:\d{2}(?::\d{2})?)\s+)?whisper\s+to\s+\[([^\]]+)\]:\s*(.+)$/i);
@@ -1098,7 +1161,8 @@
                     channelLabel: 'Whisper →',
                     sender: m[2].trim(),
                     body: m[3].trim(),
-                    broadcastAll: false
+                    broadcastAll: false,
+                    stableKey: !m[1]
                 };
             }
             m = line.match(/^(?:(\d{1,2}:\d{2}(?::\d{2})?)\s+)?\[([^\]]+)\]\s+whispers\s+to\s+you:\s*(.+)$/i);
@@ -1109,7 +1173,8 @@
                     channelLabel: 'Whisper ←',
                     sender: m[2].trim(),
                     body: m[3].trim(),
-                    broadcastAll: false
+                    broadcastAll: false,
+                    stableKey: !m[1]
                 };
             }
 
@@ -1123,7 +1188,8 @@
                     channelLabel: tagMatch ? tagMatch[1].trim() : 'Spawn',
                     sender: 'System',
                     body: tagMatch ? tagMatch[2].trim() : clean,
-                    broadcastAll
+                    broadcastAll,
+                    stableKey: true
                 };
             }
 
@@ -1252,7 +1318,7 @@
             let box = input.parentElement;
             for (let d = 0; box && d < 10; d++, box = box.parentElement) {
                 const r = box.getBoundingClientRect();
-                const txt = box.innerText || '';
+                const txt = getElementTextForChat(box);
                 if (r.height > 150 && r.width > 200 && r.width < window.innerWidth * 0.45 && !/\b(North West|South East)\b/.test(txt)) {
                     break;
                 }
@@ -1282,9 +1348,28 @@
                 });
         }
 
+        function trySendViaClientLibChat(outboundText) {
+            try {
+                const md = typeof ClientLib !== 'undefined' && ClientLib.Data && ClientLib.Data.MainData && typeof ClientLib.Data.MainData.GetInstance === 'function'
+                    ? ClientLib.Data.MainData.GetInstance()
+                    : null;
+                const mdChat = md && typeof md.get_Chat === 'function' ? md.get_Chat() : null;
+                if (!mdChat) return false;
+
+                const candidateNames = ['SendMessage', 'SendChatMessage', 'PostMessage', 'SubmitMessage'];
+                for (const fnName of candidateNames) {
+                    if (typeof mdChat[fnName] === 'function') {
+                        mdChat[fnName](outboundText);
+                        return true;
+                    }
+                }
+            } catch (_) { }
+            return false;
+        }
+
         function sendViaNativeInput(nativeInput, text) {
             const trimmed = String(text || '').trim();
-            if (!nativeInput || !trimmed) return;
+            if (!trimmed) return;
 
             if (/^\/(a|o|g|w)\s*$/i.test(trimmed)) return;
 
@@ -1315,18 +1400,52 @@
                 optimistic: true
             });
 
-            nativeInput.focus();
-            nativeInput.value = outboundText;
-            nativeInput.dispatchEvent(new Event('input', { bubbles: true }));
-            for (const type of ['keydown', 'keypress', 'keyup']) {
-                nativeInput.dispatchEvent(new KeyboardEvent(type, {
-                    key: 'Enter',
-                    code: 'Enter',
-                    keyCode: 13,
-                    which: 13,
-                    bubbles: true
-                }));
+            const sentViaApi = trySendViaClientLibChat(outboundText);
+            const native = findNativeChat();
+            const targetBox = (native && native.box) || lastNativeTarget;
+            const targetInput = (native && native.input) || nativeInput;
+
+            if (!sentViaApi && targetInput) {
+                const prevBoxVis = targetBox ? targetBox.style.visibility : '';
+                const prevBoxPe = targetBox ? targetBox.style.pointerEvents : '';
+                const prevInputVis = targetInput.style.visibility;
+                const prevInputPe = targetInput.style.pointerEvents;
+
+                if (nativeHidden) {
+                    if (targetBox) {
+                        targetBox.style.visibility = 'visible';
+                        targetBox.style.pointerEvents = 'auto';
+                    }
+                    targetInput.style.visibility = 'visible';
+                    targetInput.style.pointerEvents = 'auto';
+                }
+
+                targetInput.focus();
+                targetInput.value = outboundText;
+                targetInput.dispatchEvent(new Event('input', { bubbles: true }));
+                targetInput.dispatchEvent(new Event('change', { bubbles: true }));
+                for (const type of ['keydown', 'keypress', 'keyup']) {
+                    targetInput.dispatchEvent(new KeyboardEvent(type, {
+                        key: 'Enter',
+                        code: 'Enter',
+                        keyCode: 13,
+                        which: 13,
+                        bubbles: true
+                    }));
+                }
+
+                if (nativeHidden) {
+                    setTimeout(() => {
+                        if (targetBox) {
+                            targetBox.style.visibility = prevBoxVis || 'hidden';
+                            targetBox.style.pointerEvents = prevBoxPe || 'none';
+                        }
+                        targetInput.style.visibility = prevInputVis || 'hidden';
+                        targetInput.style.pointerEvents = prevInputPe || 'none';
+                    }, 30);
+                }
             }
+
             syncChatViews();
         }
 
@@ -1552,8 +1671,7 @@
                 }
 
                 const native = findNativeChat();
-                if (!native) return;
-                sendViaNativeInput(native.input, val);
+                sendViaNativeInput(native ? native.input : null, val);
                 inputEl.value = '';
             });
         }
@@ -1776,7 +1894,7 @@
                 syncChatViews();
                 if (syncTimerId) clearInterval(syncTimerId);
                 syncTimerId = setInterval(syncChatViews, 400);
-                console.log(`[TA Translator] v1.9.20 Loaded (Resizable down to 250x120 + Alliance default + Multi-tab Alliance scan + Timestamp dedup + All-channel spawn alerts, target: ${CONFIG.targetLang})`);
+                console.log(`[TA Translator] v1.9.23 Loaded (Spawn alert deduplication + Outbound send API/hidden-native fallback + Hidden-safe chat sync + Alliance default, target: ${CONFIG.targetLang})`);
             } else {
                 setTimeout(init, 1000);
             }
