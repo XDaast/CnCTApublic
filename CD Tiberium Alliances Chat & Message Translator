@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name           CD Tiberium Alliances Chat & Message Translator
-// @version        1.9.14
+// @version        1.9.20
 // @namespace      https://alliances.commandandconquer.com/
-// @description    Faction-themed (GDI/Nod) movable & resizable custom chat overlay with native tab icons, mdChat live stream hook, all-channel SHOCKR spawn alert broadcast, Alliance default channel, active-channel input badge, locked parallel sizing, Paste Coords bridge, CiC/Leader-aware Officer tab, All/Whisper/Alliance/Officer/Global tabs, message history cache, inline Auto-TR toggle, clickable player names & coordinates, mail box Tr, highlight-to-translate, outbound !tr & GitHub update check
+// @description    Faction-themed (GDI/Nod) movable & resizable custom chat overlay with native tab icons, mdChat live stream hook, background Alliance tab peek sync, all-channel SHOCKR spawn alert broadcast, Alliance default channel, active-channel input badge, locked parallel sizing, Paste Coords bridge, CiC/Leader-aware Officer tab, All/Whisper/Alliance/Officer/Global tabs, message history cache, inline Auto-TR toggle, clickable player names & coordinates, mail box Tr, highlight-to-translate, outbound !tr & GitHub update check
 // @updateURL      https://raw.githubusercontent.com/XDaast/CnCTApublic/master/CD%20Tiberium%20Alliances%20Chat%20%26%20Message%20Translator
 // @downloadURL    https://raw.githubusercontent.com/XDaast/CnCTApublic/master/CD%20Tiberium%20Alliances%20Chat%20%26%20Message%20Translator
 // @match          https://*.alliances.commandandconquer.com/*/index.aspx*
@@ -16,7 +16,7 @@
     const main = function () {
         'use strict';
 
-        const SCRIPT_VERSION = '1.9.14';
+        const SCRIPT_VERSION = '1.9.20';
         const GITHUB_RAW_SCRIPT_URL = 'https://raw.githubusercontent.com/XDaast/CnCTApublic/master/CD%20Tiberium%20Alliances%20Chat%20%26%20Message%20Translator';
         const GITHUB_REPO_URL = 'https://github.com/XDaast/CnCTApublic';
 
@@ -24,6 +24,7 @@
             targetLang: (navigator.language || 'en').split('-')[0],
             autoTranslate: true,
             customChatEnabled: true,
+            debugPeek: false,
             buttonColor: '#1a73e8',
             inlineColor: '#7be0ff',
             popupBg: '#141c26',
@@ -32,16 +33,18 @@
         };
 
         const DEFAULT_CHAT_SIZE = { width: 560, height: 240 };
-        const MIN_CHAT_SIZE = { width: 420, height: 180 };
+        const MIN_CHAT_SIZE = { width: 250, height: 120 };
         const CUSTOM_CHAT_POS_KEY = 'cd_custom_chat_pos_v1';
         const CUSTOM_CHAT_SIZE_KEY = 'cd_custom_chat_size_v1';
+        const ALLIANCE_PEEK_INTERVAL_MS = 10000;
+        const ALLIANCE_PEEK_RENDER_DELAY_MS = 500;
         const translationCache = new Map();
         const pendingChatKeys = new Set();
         const optimisticMessages = [];
         const messageHistory = [];
         const seenMessageKeys = new Set();
 
-        let activeChannel = 'alliances'; // 'all' | 'whisper' | 'alliances' | 'officer' | 'global'
+        let activeChannel = 'alliances';
         let nativeHidden = false;
         let lastNativeTarget = null;
         let customChatDragging = false;
@@ -52,6 +55,9 @@
         let syncTimerId = null;
         let activePopup = null;
         let selectionBtn = null;
+        let isPeekingAllianceTab = false;
+        let lastAlliancePeekAt = 0;
+        let discoveredAllianceTabIndex = null;
 
         try {
             const savedPos = JSON.parse(localStorage.getItem(CUSTOM_CHAT_POS_KEY) || 'null');
@@ -174,15 +180,19 @@
                 .join(':');
         }
 
+        function makeMessageKey(item) {
+            return `${item.time || ''}|${item.channel}|${item.sender}|${item.body}`;
+        }
+
         function recordChatMessage(item) {
             if (!item || !item.body) return;
-            const key = `${item.channel}|${item.sender}|${item.body}`;
+            const key = makeMessageKey(item);
             if (seenMessageKeys.has(key)) return;
             seenMessageKeys.add(key);
             messageHistory.push(item);
             if (messageHistory.length > 300) {
                 const oldest = messageHistory.shift();
-                if (oldest) seenMessageKeys.delete(`${oldest.channel}|${oldest.sender}|${oldest.body}`);
+                if (oldest) seenMessageKeys.delete(makeMessageKey(oldest));
             }
         }
 
@@ -487,8 +497,8 @@
                     z-index: 2147483646;
                     display: none;
                     flex-direction: column;
-                    min-width: 420px;
-                    min-height: 180px;
+                    min-width: 250px;
+                    min-height: 120px;
                     background: rgba(12, 20, 31, 0.96);
                     border: 1px solid #38bdf8;
                     border-radius: 6px;
@@ -564,13 +574,15 @@
                     padding: 4px 6px;
                     background: #0b131e;
                     border-bottom: 1px solid #1e354f;
+                    flex-wrap: wrap;
                 }
                 #cd-custom-chat-box[data-faction="nod"] #cd-cchat-tabs {
                     background: #12080b;
                     border-bottom-color: #3d141c;
                 }
                 #cd-cchat-tabs button {
-                    flex: 1;
+                    flex: 1 1 auto;
+                    min-width: 44px;
                     display: inline-flex;
                     align-items: center;
                     justify-content: center;
@@ -811,9 +823,152 @@
             return 'global';
         }
 
-        function syncNativeChatTab(_channel) {
-            // Filtering and outbound routing are handled directly by activeChannel and sendViaNativeInput().
+        function getNativeChatTabButtons(nativeBox) {
+            const root = nativeBox || document;
+            return Array.from(root.querySelectorAll('[class*="qx-tabview-chat-page-button"]')).filter(el => {
+                if (el.closest('#cd-custom-chat-box')) return false;
+                const r = el.getBoundingClientRect();
+                return r.width >= 12 && r.width <= 60 && r.height >= 12 && r.height <= 60;
+            });
         }
+
+        function isNativeTabActive(tabEl) {
+            if (!tabEl) return false;
+            if (tabEl.getAttribute('aria-selected') === 'true') return true;
+            const cls = String(tabEl.className || '');
+            if (/\b(?:active|checked|selected)\b/i.test(cls) && !/inactive|unchecked|unselected/i.test(cls)) {
+                return true;
+            }
+            return false;
+        }
+
+        function triggerTabSelect(tabEl) {
+            if (!tabEl) return;
+            const rect = tabEl.getBoundingClientRect();
+            const clientX = Math.round(rect.left + rect.width / 2);
+            const clientY = Math.round(rect.top + rect.height / 2);
+            const eventInit = { bubbles: true, cancelable: true, clientX, clientY, button: 0 };
+
+            if (typeof PointerEvent === 'function') {
+                tabEl.dispatchEvent(new PointerEvent('pointerdown', eventInit));
+                tabEl.dispatchEvent(new PointerEvent('pointerup', eventInit));
+            }
+            tabEl.dispatchEvent(new MouseEvent('mousedown', eventInit));
+            tabEl.dispatchEvent(new MouseEvent('mouseup', eventInit));
+            tabEl.dispatchEvent(new MouseEvent('click', eventInit));
+            if (typeof tabEl.click === 'function') {
+                tabEl.click();
+            }
+        }
+
+        function ingestNativePaneText(nativeBox) {
+            const pane = (nativeBox && nativeBox.querySelector('.qx-tabview-chat-pane')) || document.querySelector('.qx-tabview-chat-pane');
+            const sourceEl = pane || nativeBox;
+            if (!sourceEl) return { text: '', sawAlliance: false };
+
+            const paneText = sourceEl.innerText || '';
+            const rawLines = paneText.split('\n').map(s => s.trim()).filter(Boolean);
+            const parsed = rawLines.map(parseChatLine).filter(Boolean);
+            let sawAlliance = /\[alliance\]/i.test(paneText);
+            parsed.forEach(item => {
+                if (item.channel === 'alliances') sawAlliance = true;
+                recordChatMessage(item);
+            });
+            return { text: paneText, sawAlliance };
+        }
+
+        function peekAllianceTabIfNeeded(native) {
+            if (isPeekingAllianceTab || customChatDragging || customChatResizing) return;
+            if (!native || !native.box) return;
+
+            const customInput = document.getElementById('cd-cchat-input');
+            if (customInput && document.activeElement === customInput) return;
+
+            const now = Date.now();
+            if (now - lastAlliancePeekAt < ALLIANCE_PEEK_INTERVAL_MS) return;
+
+            const tabs = getNativeChatTabButtons(native.box);
+            if (!tabs.length) return;
+
+            const savedChannel = activeChannel;
+            const startIdx = tabs.findIndex(isNativeTabActive);
+
+            const queue = discoveredAllianceTabIndex !== null
+                ? [discoveredAllianceTabIndex, ...tabs.map((_, i) => i).filter(i => i !== discoveredAllianceTabIndex && i !== startIdx)]
+                : tabs.map((_, i) => i).filter(i => i !== startIdx);
+
+            if (!queue.length) {
+                ingestNativePaneText(native.box);
+                activeChannel = savedChannel;
+                return;
+            }
+
+            isPeekingAllianceTab = true;
+            lastAlliancePeekAt = now;
+
+            const finishScan = () => {
+                try {
+                    if (startIdx >= 0 && tabs[startIdx]) {
+                        triggerTabSelect(tabs[startIdx]);
+                    }
+                } catch (_) { }
+
+                activeChannel = savedChannel;
+                const panel = document.getElementById('cd-custom-chat-box');
+                if (panel) updateChannelIndicator(panel);
+
+                isPeekingAllianceTab = false;
+                syncChatViews();
+            };
+
+            const stepThroughQueue = (qPos) => {
+                if (qPos >= queue.length) {
+                    finishScan();
+                    return;
+                }
+
+                const targetIdx = queue[qPos];
+                const targetTab = tabs[targetIdx];
+                if (!targetTab) {
+                    stepThroughQueue(qPos + 1);
+                    return;
+                }
+
+                const paneEl = native.box.querySelector('.qx-tabview-chat-pane') || document.querySelector('.qx-tabview-chat-pane');
+                const beforeText = paneEl ? (paneEl.innerText || '') : '';
+
+                if (CONFIG.debugPeek) {
+                    console.log('[CD Chat Peek] scanning tab', targetIdx, 'from startTab', startIdx, 'savedChannel', savedChannel);
+                }
+
+                try {
+                    triggerTabSelect(targetTab);
+                } catch (_) {
+                    stepThroughQueue(qPos + 1);
+                    return;
+                }
+
+                setTimeout(() => {
+                    try {
+                        const ingested = ingestNativePaneText(native.box);
+                        if (ingested.sawAlliance || (ingested.text && ingested.text !== beforeText && targetIdx === discoveredAllianceTabIndex)) {
+                            discoveredAllianceTabIndex = targetIdx;
+                            if (CONFIG.debugPeek) {
+                                console.log('[CD Chat Peek] found Alliance data on tab', targetIdx);
+                            }
+                            finishScan();
+                            return;
+                        }
+                    } catch (_) { }
+
+                    stepThroughQueue(qPos + 1);
+                }, ALLIANCE_PEEK_RENDER_DELAY_MS);
+            };
+
+            stepThroughQueue(0);
+        }
+
+        function syncNativeChatTab(_channel) { }
 
         function isSpawnAlertText(text) {
             return /\b(?:camp|outpost|lair|forgotten)\b.*\bspawn(?:ed)?\b|\bnew\s+\d+(?:\.\d+)?\b.*\bat\s+\d{1,4}:\d{1,4}/i.test(String(text || ''));
@@ -876,7 +1031,6 @@
                         body,
                         broadcastAll
                     });
-                    syncChatViews();
                 };
 
                 if (typeof mdChat.Update === 'function') {
@@ -959,7 +1113,6 @@
                 };
             }
 
-            // Fallback for SHOCKR spawn / system alerts such as "[ST] New 64.61 Camp spawned at 241:250"
             const clean = String(line || '').trim();
             if (clean.length >= 6 && !/^(no\s+\w+\s+messages|type\s+message|send)$/i.test(clean)) {
                 const broadcastAll = isSpawnAlertText(clean);
@@ -1417,6 +1570,8 @@
                     applyNativeVisibility(native.box);
                 }
                 syncPasteCoordsToCustomInput(native.input);
+                ingestNativePaneText(native.box);
+                peekAllianceTabIfNeeded(native);
             }
 
             if (!CONFIG.customChatEnabled || !native) {
@@ -1440,11 +1595,6 @@
                 const feedEl = document.getElementById('cd-cchat-feed');
                 if (feedEl) {
                     const wasNearBottom = (feedEl.scrollHeight - feedEl.scrollTop - feedEl.clientHeight) < 36;
-                    if (native && native.box) {
-                        const rawLines = (native.box.innerText || '').split('\n').map(s => s.trim()).filter(Boolean);
-                        const parsed = rawLines.map(parseChatLine).filter(Boolean);
-                        parsed.forEach(recordChatMessage);
-                    }
 
                     const cutoff = Date.now() - 8000;
                     while (optimisticMessages.length && optimisticMessages[0].createdAt < cutoff) {
@@ -1626,7 +1776,7 @@
                 syncChatViews();
                 if (syncTimerId) clearInterval(syncTimerId);
                 syncTimerId = setInterval(syncChatViews, 400);
-                console.log(`[TA Translator] v1.9.14 Loaded (Resizable + 560x240 default + Alliance default + Active channel badge + mdChat hook + All-channel spawn alerts, target: ${CONFIG.targetLang})`);
+                console.log(`[TA Translator] v1.9.20 Loaded (Resizable down to 250x120 + Alliance default + Multi-tab Alliance scan + Timestamp dedup + All-channel spawn alerts, target: ${CONFIG.targetLang})`);
             } else {
                 setTimeout(init, 1000);
             }
